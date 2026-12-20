@@ -37,8 +37,6 @@ streamlit run app.py
 GROQ_API_KEY = "貼上你自己的 Groq API key"
 ```
 
-該檔已加入 `.gitignore`，不要將 API key 推送到 GitHub。
-
 ## 技術分工
 
 - **生成式 AI**：將自然語言目標轉為有前置關係的任務建議。
