@@ -6,7 +6,7 @@ from typing import Any
 
 import streamlit as st
 
-APP_TITLE = "Daywell｜每日行動規劃助手"
+APP_TITLE = "DailyPlanner｜每日行動規劃助手"
 MODEL_ID = "openai/gpt-oss-20b"
 
 st.set_page_config(page_title=APP_TITLE, page_icon="✳️", layout="wide", initial_sidebar_state="expanded")
@@ -16,6 +16,13 @@ st.markdown("""
 :root { --ink:#17352e; --muted:#6d817b; --line:#e2ebe6; --green:#176b55; --paper:#f7faf8; }
 html, body, [class*="css"] { font-family:'DM Sans','Noto Sans TC',sans-serif; }
 .stApp { background:var(--paper); color:var(--ink); }
+.stApp, .stApp p, .stApp label, .stApp li, .stApp span, .stApp div { color:var(--ink); }
+[data-testid="stCaptionContainer"] p, [data-testid="stMarkdownContainer"] p { color:#405b51; }
+[data-testid="stWidgetLabel"] p, [data-testid="stWidgetLabel"] label { color:#24473b !important; }
+[data-testid="stMetricValue"], [data-testid="stMetricLabel"], [data-testid="stMetricDelta"] { color:#17352e !important; }
+[data-baseweb="input"] input, [data-baseweb="textarea"] textarea, [data-baseweb="select"] * { color:#17352e !important; }
+[data-baseweb="input"] input::placeholder, [data-baseweb="textarea"] textarea::placeholder { color:#71847c !important; opacity:1; }
+[data-testid="stSidebar"] p, [data-testid="stSidebar"] label, [data-testid="stSidebar"] span { color:#17352e; }
 [data-testid="stSidebar"] { background:#eef5f1; border-right:1px solid var(--line); }
 .block-container { max-width:1180px; padding-top:2rem; padding-bottom:4rem; }
 .hero { padding:2rem 2.2rem; border:1px solid #dce9e1; border-radius:24px; background:linear-gradient(120deg,#e8f3ed 0%,#f7faf8 58%,#f2f1e8 100%); margin-bottom:1.3rem; }
@@ -26,8 +33,8 @@ div[data-testid="stMetric"] { background:white; border:1px solid var(--line); bo
 .stButton button[kind="primary"] { background:#176b55; border-color:#176b55; }
 .stButton button { border-radius:10px; }
 .stTabs [data-baseweb="tab-list"] { gap:.5rem; }
-.stTabs [data-baseweb="tab"] { background:#edf3ef; border-radius:10px 10px 0 0; padding:.55rem 1rem; }
-.stTabs [aria-selected="true"] { background:white !important; }
+.stTabs [data-baseweb="tab"] { background:#edf3ef; color:#24473b !important; border-radius:10px 10px 0 0; padding:.55rem 1rem; }
+.stTabs [aria-selected="true"] { background:white !important; color:#17352e !important; }
 hr { border-color:var(--line); }
 </style>
 """, unsafe_allow_html=True)
@@ -175,7 +182,7 @@ if "last_goal" not in st.session_state:
 
 
 with st.sidebar:
-    st.markdown("### ✳️ Daywell")
+    st.markdown("### ✳️ DailyPlanner")
     st.caption("把腦中的待辦，變成今天能做的一步。")
     st.divider()
     st.markdown("#### 新增規劃")
@@ -208,7 +215,7 @@ st.markdown("""
 <div class="hero">
   <div class="eyebrow">YOUR DAY, WITH A PLAN</div>
   <h1>把大目標，拆成今天的一小步。</h1>
-  <p>輸入你要完成的事，Daywell 協助整理優先順序、估算時間，再排成每天做得到的行動。</p>
+  <p>輸入你要完成的事，DailyPlanner 協助整理優先順序、估算時間，再排成每天做得到的行動。</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -298,4 +305,4 @@ else:
         st.caption(f"AI 模型：Groq `{MODEL_ID}`。沒有 API 金鑰時會以內建範例任務展示。")
 
 st.divider()
-st.caption("Daywell · 每一次只安排下一步，就能穩穩向前。")
+st.caption("DailyPlanner · 每一次只安排下一步，就能穩穩向前。")
