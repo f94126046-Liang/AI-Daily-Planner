@@ -1,6 +1,6 @@
 # DailyPlanner｜AI 每日行動規劃助手
 
-DailyPlanner 是一個 Streamlit 網頁專題：使用者輸入目標與截止日，Groq 生成式 AI 拆解任務，Python 再依每日可用時間安排計畫，並支援完成勾選、手動調整和 JSON 匯出。
+DailyPlanner 是一個 Streamlit 網頁專題：使用者輸入目標與截止日，Groq 生成式 AI (模型：openai-oss-20b)拆解任務，Python 再依每日可用時間安排計畫，並支援完成勾選、手動調整和 JSON 匯出。
 
 ## 功能
 
