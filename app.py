@@ -214,14 +214,14 @@ def calendar_events(plan: list[dict[str, Any]], overrides: dict[str, dict[str, s
     events = []
     for day in plan:
         for item in day["items"]:
-            start = f"{day['date'].isoformat()}T{item['start']}:00"
-            end = f"{day['date'].isoformat()}T{item['end']}:00"
+            event_start = f"{day['date'].isoformat()}T{item['start']}:00"
+            event_end = f"{day['date'].isoformat()}T{item['end']}:00"
             override = overrides.get(item["id"])
             if override:
-                start, end = override["start"], override["end"]
+                event_start, event_end = override["start"], override["end"]
             events.append({
                 "id": item["id"], "title": f"{item['title']} · {item['minutes']} 分",
-                "start": start, "end": end, "allDay": False, "editable": True,
+                "start": event_start, "end": event_end, "allDay": False, "editable": True,
                 "durationEditable": False, "backgroundColor": "#176B55", "borderColor": "#176B55",
                 "textColor": "#FFFFFF", "extendedProps": {"task_title": item["title"], "minutes": item["minutes"]},
             })
