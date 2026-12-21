@@ -5,6 +5,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 
 import streamlit as st
+from streamlit_extras.local_storage_manager import local_storage_manager
 
 APP_TITLE = "DailyPlanner｜每日行動規劃助手"
 MODEL_ID = "openai/gpt-oss-20b"
@@ -38,6 +39,13 @@ div[data-testid="stMetric"] { background:white; border:1px solid var(--line); bo
 hr { border-color:var(--line); }
 </style>
 """, unsafe_allow_html=True)
+
+# Browser localStorage keeps each viewer's plan on that device and browser.
+local_store = local_storage_manager(key="dailyplanner_local_store")
+if not local_store.ready():
+    st.info("正在讀取這台裝置上的 DailyPlanner 資料…")
+    st.stop()
+saved_payload = local_store.get("dailyplanner_data", {})
 
 
 def get_api_key() -> str | None:
@@ -133,7 +141,7 @@ def task_order(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return ordered
 
 
-def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, daily_start: time, daily_end: time, blocked_dates: set[date]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, daily_start: time, daily_end: time, blocked_dates: set[date], fixed_events: list[dict[str, Any]], one_time_events: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """依任務順序安排每日工作時段，並回報截止日前排不下的任務。"""
     daily_minutes = int((datetime.combine(start, daily_end) - datetime.combine(start, daily_start)).total_seconds() // 60)
     days: list[date] = []
@@ -142,34 +150,66 @@ def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, dai
         if day not in blocked_dates:
             days.append(day)
         day += timedelta(days=1)
-    plan = [{"date": day, "items": [], "total": 0, "cursor": daily_start} for day in days]
+    plan = []
+    for day in days:
+        busy = []
+        for event in fixed_events:
+            if day.weekday() in event.get("weekdays", []):
+                busy.append((time.fromisoformat(event["start"]), time.fromisoformat(event["end"])))
+        for event in one_time_events:
+            if event.get("date") == day.isoformat():
+                busy.append((time.fromisoformat(event["start"]), time.fromisoformat(event["end"])))
+        busy.sort()
+        free_slots = []
+        slot_start = daily_start
+        for busy_start, busy_end in busy:
+            if busy_end <= daily_start or busy_start >= daily_end:
+                continue
+            busy_start = max(busy_start, daily_start)
+            busy_end = min(busy_end, daily_end)
+            if busy_start > slot_start:
+                free_slots.append((slot_start, busy_start))
+            slot_start = max(slot_start, busy_end)
+        if slot_start < daily_end:
+            free_slots.append((slot_start, daily_end))
+        plan.append({"date": day, "items": [], "total": 0, "free_slots": free_slots})
     unscheduled: list[dict[str, Any]] = []
     cursor = 0
+    slot_cursor = 0
+    slot_time: time | None = None
     for task in task_order(tasks):
         if task.get("completed", False):
             continue
         left = max(1, int(task.get("estimate_minutes", 30)))
         while left > 0 and cursor < len(plan):
-            available = daily_minutes - plan[cursor]["total"]
-            if available <= 0:
+            if slot_cursor >= len(plan[cursor]["free_slots"]):
                 cursor += 1
+                slot_cursor = 0
+                slot_time = None
                 continue
+            free_start, free_end = plan[cursor]["free_slots"][slot_cursor]
+            slot_time = slot_time or free_start
+            if slot_time >= free_end:
+                slot_cursor += 1
+                slot_time = None
+                continue
+            available = int((datetime.combine(plan[cursor]["date"], free_end) - datetime.combine(plan[cursor]["date"], slot_time)).total_seconds() // 60)
             chunk = min(left, available)
-            slot_start = plan[cursor]["cursor"]
-            slot_end = (datetime.combine(plan[cursor]["date"], slot_start) + timedelta(minutes=chunk)).time()
-            event_id = f"task-{tasks.index(task)}-{plan[cursor]['date'].isoformat()}-part-{len(plan[cursor]['items'])}"
-            plan[cursor]["items"].append({"id": event_id, "title": task["title"], "minutes": chunk, "importance": task["importance"], "start": slot_start.strftime("%H:%M"), "end": slot_end.strftime("%H:%M")})
-            plan[cursor]["cursor"] = slot_end
+            slot_end = (datetime.combine(plan[cursor]["date"], slot_time) + timedelta(minutes=chunk)).time()
+            event_id = f"task-{tasks.index(task)}-{plan[cursor]['date'].isoformat()}-slot-{slot_cursor}"
+            plan[cursor]["items"].append({"id": event_id, "title": task["title"], "minutes": chunk, "importance": task["importance"], "start": slot_time.strftime("%H:%M"), "end": slot_end.strftime("%H:%M")})
             plan[cursor]["total"] += chunk
             left -= chunk
-            if left > 0:
-                cursor += 1
+            slot_time = slot_end
+            if slot_time >= free_end:
+                slot_cursor += 1
+                slot_time = None
         if left:
             unscheduled.append({"title": task["title"], "remaining_minutes": left})
     return [item for item in plan if item["items"]], unscheduled
 
 
-def calendar_events(plan: list[dict[str, Any]], overrides: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
+def calendar_events(plan: list[dict[str, Any]], overrides: dict[str, dict[str, str]], start: date, deadline: date, fixed_events: list[dict[str, Any]], one_time_events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert scheduled task blocks to FullCalendar timed events."""
     events = []
     for day in plan:
@@ -185,6 +225,14 @@ def calendar_events(plan: list[dict[str, Any]], overrides: dict[str, dict[str, s
                 "durationEditable": False, "backgroundColor": "#176B55", "borderColor": "#176B55",
                 "textColor": "#FFFFFF", "extendedProps": {"task_title": item["title"], "minutes": item["minutes"]},
             })
+    day = start
+    while day <= deadline:
+        for index, event in enumerate(fixed_events):
+            if day.weekday() in event.get("weekdays", []):
+                events.append({"id": f"fixed-{index}-{day.isoformat()}", "title": f"📌 {event['title']}", "start": f"{day.isoformat()}T{event['start']}:00", "end": f"{day.isoformat()}T{event['end']}:00", "allDay": False, "editable": False, "backgroundColor": "#8A6B2F", "borderColor": "#8A6B2F", "textColor": "#FFFFFF"})
+        day += timedelta(days=1)
+    for index, event in enumerate(one_time_events):
+        events.append({"id": f"once-{index}-{event['date']}", "title": f"• {event['title']}", "start": f"{event['date']}T{event['start']}:00", "end": f"{event['date']}T{event['end']}:00", "allDay": False, "editable": False, "backgroundColor": "#8B5E91", "borderColor": "#8B5E91", "textColor": "#FFFFFF"})
     return events
 
 
@@ -211,17 +259,18 @@ def apply_calendar_changes(events: list[dict[str, Any]], overrides: dict[str, di
             end = datetime.fromisoformat(event["end"].replace("Z", "+00:00")).replace(tzinfo=None)
         except (KeyError, TypeError, ValueError):
             continue
-        if start.date() < date.today() or start.date() > deadline:
+        is_task_event = str(event.get("id", "")).startswith("task-")
+        if is_task_event and (start.date() < date.today() or start.date() > deadline):
             return overrides, "任務只能移動到今天至截止日之間。"
-        if start.time() < work_start or end.time() > work_end:
+        if is_task_event and (start.time() < work_start or end.time() > work_end):
             return overrides, f"請將任務排在每日可安排時段 {work_start:%H:%M}–{work_end:%H:%M} 內。"
         parsed.append((str(event.get("id", "")), start, end))
     for index, (event_id, start, end) in enumerate(parsed):
-        if any(event_id != other_id and start < other_end and end > other_start for other_id, other_start, other_end in parsed[index + 1:]):
+        if any(event_id != other_id and (event_id.startswith("task-") or other_id.startswith("task-")) and start < other_end and end > other_start for other_id, other_start, other_end in parsed[index + 1:]):
             return overrides, "這個時段已經有其他任務，請拖曳到空白時段。"
     updated = dict(overrides)
     for event_id, start, end in parsed:
-        if event_id:
+        if event_id.startswith("task-"):
             updated[event_id] = {"start": start.isoformat(timespec="seconds"), "end": end.isoformat(timespec="seconds")}
     return updated, None
 
@@ -243,6 +292,23 @@ if "last_goal" not in st.session_state:
     st.session_state.last_goal = ""
 if "calendar_overrides" not in st.session_state:
     st.session_state.calendar_overrides = {}
+if "fixed_events" not in st.session_state:
+    st.session_state.fixed_events = saved_payload.get("fixed_events", []) if isinstance(saved_payload, dict) else []
+if "one_time_events" not in st.session_state:
+    st.session_state.one_time_events = saved_payload.get("one_time_events", []) if isinstance(saved_payload, dict) else []
+if "storage_hydrated" not in st.session_state:
+    if isinstance(saved_payload, dict) and saved_payload:
+        st.session_state.tasks = saved_payload.get("tasks", [])
+        st.session_state.last_goal = saved_payload.get("goal", "")
+        if saved_payload.get("deadline"):
+            st.session_state.last_deadline = date.fromisoformat(saved_payload["deadline"])
+        if saved_payload.get("daily_start"):
+            st.session_state.last_daily_start = time.fromisoformat(saved_payload["daily_start"])
+        if saved_payload.get("daily_end"):
+            st.session_state.last_daily_end = time.fromisoformat(saved_payload["daily_end"])
+        st.session_state.last_blocked = saved_payload.get("blocked_dates", "")
+        st.session_state.calendar_overrides = saved_payload.get("calendar_overrides", {})
+    st.session_state.storage_hydrated = True
 
 
 with st.sidebar:
@@ -261,6 +327,45 @@ with st.sidebar:
     st.caption(f"每日可安排 {max(0, daily_minutes)} 分鐘｜拖曳時保留任務長度")
     blocked_text = st.text_input("不能安排的日期（選填）", placeholder="2026-12-20, 2026-12-22")
     fixed_note = st.text_area("固定行程備註（AI 參考，可留空）", placeholder="例如：週二、週四晚上有課", height=75)
+    with st.expander("＋ 新增每週固定行程"):
+        with st.form("fixed_event_form", clear_on_submit=True):
+            fixed_title = st.text_input("行程名稱", placeholder="例如：生理學上課")
+            fixed_days = st.multiselect("每週重複日", options=list(range(7)), format_func=lambda n: ["週一", "週二", "週三", "週四", "週五", "週六", "週日"][n])
+            fixed_start = st.time_input("固定行程開始", value=time(18, 0), key="fixed_start_input", step=timedelta(minutes=15))
+            fixed_end = st.time_input("固定行程結束", value=time(20, 0), key="fixed_end_input", step=timedelta(minutes=15))
+            add_fixed = st.form_submit_button("加入固定行程")
+            if add_fixed:
+                if not fixed_title.strip() or not fixed_days or fixed_end <= fixed_start:
+                    st.warning("請填寫名稱、至少選一天，並確認結束時間晚於開始時間。")
+                else:
+                    st.session_state.fixed_events.append({"title": fixed_title.strip(), "weekdays": fixed_days, "start": fixed_start.isoformat(), "end": fixed_end.isoformat()})
+                    st.rerun()
+    with st.expander("＋ 新增已確定的單次行程"):
+        with st.form("one_time_event_form", clear_on_submit=True):
+            once_title = st.text_input("單次行程名稱", placeholder="例如：看牙醫")
+            once_date = st.date_input("行程日期", value=date.today())
+            once_start = st.time_input("單次行程開始", value=time(14, 0), key="once_start_input", step=timedelta(minutes=15))
+            once_end = st.time_input("單次行程結束", value=time(15, 0), key="once_end_input", step=timedelta(minutes=15))
+            add_once = st.form_submit_button("加入單次行程")
+            if add_once:
+                if not once_title.strip() or once_end <= once_start:
+                    st.warning("請填寫行程名稱，並確認結束時間晚於開始時間。")
+                else:
+                    st.session_state.one_time_events.append({"title": once_title.strip(), "date": once_date.isoformat(), "start": once_start.isoformat(), "end": once_end.isoformat()})
+                    st.rerun()
+    for index, event in enumerate(st.session_state.fixed_events):
+        day_names = "、".join(["一", "二", "三", "四", "五", "六", "日"][n] for n in event.get("weekdays", []))
+        row1, row2 = st.columns([4, 1])
+        row1.caption(f"每週{day_names} {event['start']}–{event['end']}｜{event['title']}")
+        if row2.button("刪除", key=f"remove_fixed_{index}"):
+            st.session_state.fixed_events.pop(index)
+            st.rerun()
+    for index, event in enumerate(st.session_state.one_time_events):
+        row1, row2 = st.columns([4, 1])
+        row1.caption(f"{event['date']} {event['start']}–{event['end']}｜{event['title']}")
+        if row2.button("刪除", key=f"remove_once_{index}"):
+            st.session_state.one_time_events.pop(index)
+            st.rerun()
     ai_enabled = bool(get_api_key())
     st.caption("AI 模式已連線" if ai_enabled else "展示模式｜加入 Groq 金鑰後啟用 AI 拆解")
     if st.button("✦ 產生我的計畫", type="primary", use_container_width=True):
@@ -284,6 +389,32 @@ with st.sidebar:
                     st.error(str(exc))
     st.divider()
     st.caption("任務保存在目前工作階段。使用下載按鈕備份 JSON。")
+    with st.expander("匯入之前的 JSON 備份"):
+        backup_file = st.file_uploader("選擇先前下載的計畫", type=["json"], key="sidebar_import_json")
+        if backup_file is not None and st.button("匯入並繼續", key="sidebar_import_button", use_container_width=True):
+            try:
+                imported = json.loads(backup_file.getvalue().decode("utf-8-sig"))
+                if not isinstance(imported, dict) or not isinstance(imported.get("tasks", []), list):
+                    raise ValueError("檔案格式不符，找不到任務清單。")
+                st.session_state.tasks = imported.get("tasks", [])
+                st.session_state.last_goal = imported.get("goal", "匯入的行動計畫")
+                st.session_state.last_deadline = date.fromisoformat(imported["deadline"]) if imported.get("deadline") else date.today() + timedelta(days=7)
+                if imported.get("daily_start") and imported.get("daily_end"):
+                    st.session_state.last_daily_start = time.fromisoformat(imported["daily_start"])
+                    st.session_state.last_daily_end = time.fromisoformat(imported["daily_end"])
+                elif imported.get("daily_minutes"):
+                    st.session_state.last_daily_start = time(9, 0)
+                    st.session_state.last_daily_end = (datetime.combine(date.today(), time(9, 0)) + timedelta(minutes=min(870, int(imported["daily_minutes"])))).time()
+                else:
+                    st.session_state.last_daily_start, st.session_state.last_daily_end = time(9, 0), time(21, 0)
+                st.session_state.calendar_overrides = imported.get("calendar_overrides", {})
+                st.session_state.fixed_events = imported.get("fixed_events", [])
+                st.session_state.one_time_events = imported.get("one_time_events", [])
+                st.session_state.last_blocked = imported.get("blocked_dates", "")
+                st.success("已載入備份並繼續進度。")
+                st.rerun()
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError, KeyError) as exc:
+                st.error(f"無法匯入這個 JSON：{exc}")
 
 
 st.markdown("""
@@ -309,8 +440,8 @@ else:
     current_daily = int((datetime.combine(date.today(), current_daily_end) - datetime.combine(date.today(), current_daily_start)).total_seconds() // 60)
     blocked_dates = parse_blocked_dates(st.session_state.get("last_blocked", ""))
     today = date.today()
-    plan, unscheduled = build_schedule(st.session_state.tasks, today, current_deadline, current_daily_start, current_daily_end, blocked_dates)
-    events = calendar_events(plan, st.session_state.calendar_overrides)
+    plan, unscheduled = build_schedule(st.session_state.tasks, today, current_deadline, current_daily_start, current_daily_end, blocked_dates, st.session_state.fixed_events, st.session_state.one_time_events)
+    events = calendar_events(plan, st.session_state.calendar_overrides, today, current_deadline, st.session_state.fixed_events, st.session_state.one_time_events)
     visible_plan = plan_from_events(events)
 
     st.markdown(f"### {current_goal}")
@@ -412,7 +543,7 @@ else:
 
     with tab_export:
         st.markdown("#### 匯出你的計畫")
-        export_data = {"goal": current_goal, "deadline": current_deadline.isoformat(), "daily_start": current_daily_start.isoformat(), "daily_end": current_daily_end.isoformat(), "tasks": st.session_state.tasks, "calendar_overrides": st.session_state.calendar_overrides}
+        export_data = {"goal": current_goal, "deadline": current_deadline.isoformat(), "daily_start": current_daily_start.isoformat(), "daily_end": current_daily_end.isoformat(), "blocked_dates": st.session_state.get("last_blocked", ""), "tasks": st.session_state.tasks, "calendar_overrides": st.session_state.calendar_overrides, "fixed_events": st.session_state.fixed_events, "one_time_events": st.session_state.one_time_events}
         st.download_button("下載任務備份（JSON）", data=json.dumps(export_data, ensure_ascii=False, indent=2), file_name="daywell_plan.json", mime="application/json")
         st.markdown("#### 使用提醒")
         st.write("AI 提供任務拆解與估時建議，請按自己的狀況檢查並修改。Python 依每日可安排時段計算任務時間，月曆可拖曳改期；若工作量太多，未排入的時間會顯示在每日計畫中。")
@@ -420,3 +551,18 @@ else:
 
 st.divider()
 st.caption("DailyPlanner · 每一次只安排下一步，就能穩穩向前。")
+
+# Persist the current plan in this browser's localStorage. No user data is sent to GitHub.
+payload = {
+    "goal": st.session_state.get("last_goal", ""),
+    "deadline": st.session_state.get("last_deadline", date.today() + timedelta(days=7)).isoformat(),
+    "daily_start": st.session_state.get("last_daily_start", time(9, 0)).isoformat(),
+    "daily_end": st.session_state.get("last_daily_end", time(21, 0)).isoformat(),
+    "blocked_dates": st.session_state.get("last_blocked", ""),
+    "tasks": st.session_state.tasks,
+    "fixed_events": st.session_state.fixed_events,
+    "one_time_events": st.session_state.one_time_events,
+    "calendar_overrides": st.session_state.calendar_overrides,
+}
+if local_store.get("dailyplanner_data") != payload:
+    local_store["dailyplanner_data"] = payload
