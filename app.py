@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -151,8 +152,7 @@ def task_order(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, daily_start: time, daily_end: time, blocked_dates: set[date], fixed_events: list[dict[str, Any]], one_time_events: list[dict[str, Any]], locked_overrides: dict[str, dict[str, str]] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """依任務順序安排每日工作時段，並回報截止日前排不下的任務。"""
-    daily_minutes = int((datetime.combine(start, daily_end) - datetime.combine(start, daily_start)).total_seconds() // 60)
+    """每個拆解批次每日最多排一項任務；不同批次可共用日期的空檔。"""
     days: list[date] = []
     day = start
     while day <= deadline:
@@ -179,12 +179,14 @@ def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, dai
         locked_minutes[task_index] = locked_minutes.get(task_index, 0) + duration
         locked_by_day.setdefault(locked_start.date(), []).append({
             "id": event_id, "task_index": task_index, "title": tasks[task_index]["title"],
+            "batch_id": tasks[task_index].get("batch_id", tasks[task_index].get("project", "legacy")),
             "project": tasks[task_index].get("project", ""),
             "minutes": duration, "importance": tasks[task_index].get("importance", 3),
             "start": locked_start.strftime("%H:%M"), "end": locked_end.strftime("%H:%M"),
         })
 
     plan = []
+    busy_by_day: dict[date, list[tuple[time, time]]] = {}
     for day in days:
         busy = []
         for event in fixed_events:
@@ -194,8 +196,18 @@ def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, dai
             if event.get("date") == day.isoformat():
                 busy.append((time.fromisoformat(event["start"]), time.fromisoformat(event["end"])))
         busy.extend((time.fromisoformat(event["start"]), time.fromisoformat(event["end"])) for event in locked_by_day.get(day, []))
+        busy_by_day[day] = busy
+        locked_items = locked_by_day.get(day, [])
+        plan.append({"date": day, "items": [dict(item) for item in locked_items], "total": sum(item["minutes"] for item in locked_items), "batch_tasks": {item["batch_id"]: item["task_index"] for item in locked_items}})
+    unscheduled: list[dict[str, Any]] = []
+
+    def free_slots(day_plan: dict[str, Any]) -> list[tuple[time, time]]:
+        day = day_plan["date"]
+        busy = list(busy_by_day.get(day, []))
+        for item in day_plan["items"]:
+            busy.append((time.fromisoformat(item["start"]), time.fromisoformat(item["end"])))
         busy.sort()
-        free_slots = []
+        result = []
         slot_start = daily_start
         for busy_start, busy_end in busy:
             if busy_end <= daily_start or busy_start >= daily_end:
@@ -203,16 +215,12 @@ def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, dai
             busy_start = max(busy_start, daily_start)
             busy_end = min(busy_end, daily_end)
             if busy_start > slot_start:
-                free_slots.append((slot_start, busy_start))
+                result.append((slot_start, busy_start))
             slot_start = max(slot_start, busy_end)
         if slot_start < daily_end:
-            free_slots.append((slot_start, daily_end))
-        locked_items = locked_by_day.get(day, [])
-        plan.append({"date": day, "items": [dict(item) for item in locked_items], "total": sum(item["minutes"] for item in locked_items), "free_slots": free_slots, "task_indices": {item["task_index"] for item in locked_items}})
-    unscheduled: list[dict[str, Any]] = []
-    cursor = 0
-    slot_cursor = 0
-    slot_time: time | None = None
+            result.append((slot_start, daily_end))
+        return result
+
     for task in task_order(tasks):
         task_index = tasks.index(task)
         if task.get("completed", False):
@@ -221,46 +229,31 @@ def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, dai
         if left == 0:
             continue
         task_deadline = date.fromisoformat(task["deadline"]) if task.get("deadline") else deadline
-        task_start_cursor = cursor
-        while left > 0 and cursor < len(plan) and plan[cursor]["date"] <= task_deadline:
-            occupied_tasks = plan[cursor]["task_indices"]
-            if occupied_tasks and task_index not in occupied_tasks:
-                cursor += 1
-                slot_cursor = 0
-                slot_time = None
+        batch_id = task.get("batch_id", task.get("project", "legacy"))
+        for day_plan in plan:
+            if left <= 0:
+                break
+            if day_plan["date"] > task_deadline:
+                break
+            existing_task_for_batch = day_plan["batch_tasks"].get(batch_id)
+            if existing_task_for_batch is not None and existing_task_for_batch != task_index:
                 continue
-            if slot_cursor >= len(plan[cursor]["free_slots"]):
-                cursor += 1
-                slot_cursor = 0
-                slot_time = None
-                continue
-            free_start, free_end = plan[cursor]["free_slots"][slot_cursor]
-            slot_time = slot_time or free_start
-            if slot_time >= free_end:
-                slot_cursor += 1
-                slot_time = None
-                continue
-            available = int((datetime.combine(plan[cursor]["date"], free_end) - datetime.combine(plan[cursor]["date"], slot_time)).total_seconds() // 60)
-            chunk = min(left, available)
-            slot_end = (datetime.combine(plan[cursor]["date"], slot_time) + timedelta(minutes=chunk)).time()
-            event_id = f"task-{task_index}-{plan[cursor]['date'].isoformat()}-slot-{slot_cursor}"
-            plan[cursor]["items"].append({"id": event_id, "title": task["title"], "project": task.get("project", ""), "minutes": chunk, "importance": task["importance"], "start": slot_time.strftime("%H:%M"), "end": slot_end.strftime("%H:%M")})
-            plan[cursor]["task_indices"].add(task_index)
-            plan[cursor]["total"] += chunk
-            left -= chunk
-            slot_time = slot_end
-            if slot_time >= free_end:
-                slot_cursor += 1
-                slot_time = None
+            slots = free_slots(day_plan)
+            for free_start, free_end in slots:
+                if left <= 0:
+                    break
+                available = int((datetime.combine(day_plan["date"], free_end) - datetime.combine(day_plan["date"], free_start)).total_seconds() // 60)
+                if available <= 0:
+                    continue
+                chunk = min(left, available)
+                slot_end = (datetime.combine(day_plan["date"], free_start) + timedelta(minutes=chunk)).time()
+                event_id = f"task-{task_index}-{day_plan['date'].isoformat()}-batch-{batch_id}-part-{len(day_plan['items'])}"
+                day_plan["items"].append({"id": event_id, "title": task["title"], "project": task.get("project", ""), "batch_id": batch_id, "minutes": chunk, "importance": task["importance"], "start": free_start.strftime("%H:%M"), "end": slot_end.strftime("%H:%M")})
+                day_plan["batch_tasks"][batch_id] = task_index
+                day_plan["total"] += chunk
+                left -= chunk
         if left:
             unscheduled.append({"title": task["title"], "remaining_minutes": left})
-            # No later task can be scheduled once this task runs out of available dates.
-            continue
-        # Reserve the rest of this date for the same task only. The next task
-        # starts on the next date, even if this one used only part of its time.
-        cursor = max(cursor, task_start_cursor) + 1
-        slot_cursor = 0
-        slot_time = None
     return [item for item in plan if item["items"]], unscheduled
 
 
@@ -391,6 +384,15 @@ if "storage_hydrated" not in st.session_state:
         st.session_state.calendar_overrides = saved_payload.get("calendar_overrides", {})
     st.session_state.storage_hydrated = True
 
+# Migrate older saved plans: previously tasks only carried a project name.
+legacy_batches: dict[str, str] = {}
+for task in st.session_state.tasks:
+    if not task.get("batch_id"):
+        legacy_project = task.get("project", st.session_state.get("last_goal", "舊計畫"))
+        if legacy_project not in legacy_batches:
+            legacy_batches[legacy_project] = f"legacy-{len(legacy_batches)}"
+        task["batch_id"] = legacy_batches[legacy_project]
+
 
 with st.sidebar:
     st.markdown("### ✳️ DailyPlanner")
@@ -467,6 +469,7 @@ with st.sidebar:
                         for previous_task in previous_tasks:
                             previous_task.setdefault("project", st.session_state.get("last_goal", "先前計畫"))
                             previous_task.setdefault("deadline", previous_deadline.isoformat())
+                            previous_task.setdefault("batch_id", f"legacy-{previous_task['project']}")
                         previous_blocked = parse_blocked_dates(previous_blocked_text)
                         previous_plan, _ = build_schedule(previous_tasks, date.today(), previous_deadline, previous_start, previous_end, previous_blocked, st.session_state.fixed_events, st.session_state.one_time_events, previous_overrides)
                         previous_events = calendar_events(previous_plan, previous_overrides, date.today(), previous_deadline, st.session_state.fixed_events, st.session_state.one_time_events)
@@ -475,9 +478,11 @@ with st.sidebar:
                                 previous_overrides[previous_event["id"]] = {"start": previous_event["start"], "end": previous_event["end"]}
 
                     new_tasks = generate_tasks(goal.strip(), deadline, daily_minutes, "；".join(x for x in [blocked_text, fixed_note] if x))
+                    new_batch_id = uuid.uuid4().hex
                     for new_task in new_tasks:
                         new_task["project"] = goal.strip()
                         new_task["deadline"] = deadline.isoformat()
+                        new_task["batch_id"] = new_batch_id
                     st.session_state.tasks.extend(new_tasks)
                     st.session_state.calendar_overrides = previous_overrides
                     all_deadlines = [date.fromisoformat(task["deadline"]) for task in st.session_state.tasks if task.get("deadline")]
@@ -566,7 +571,7 @@ else:
     tab_calendar, tab_plan, tab_tasks, tab_export = st.tabs(["🗓️ 月曆", "☀️ 每日計畫", "☑️ 任務清單", "↗ 匯出與說明"])
     with tab_calendar:
         st.markdown("#### 月曆行程")
-        st.caption("每天最多安排一項拆分任務。任務會顯示確切起訖時間；按住任務拖到其他日期即可改期，時段需在每日可安排時間內，且不能與其他行程重疊。")
+        st.caption("每次 AI 拆解的任務每天最多一項；不同批次可排在同一天的不重疊時段。任務會顯示確切起訖時間，也可拖曳改期。")
         project_labels = list(dict.fromkeys(task.get("project", latest_goal) for task in st.session_state.tasks))
         legend = [f'<span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px"><i style="width:9px;height:9px;border-radius:50%;background:{color_for_project(project)};display:inline-block"></i>{project}</span>' for project in project_labels]
         legend.extend([
@@ -626,7 +631,7 @@ else:
 
     with tab_plan:
         st.markdown("#### 接下來的行動")
-        st.caption("每天最多一項任務；若任務估時超過當天可用時段，會延續到之後的日期。")
+        st.caption("每次 AI 拆解的任務每天最多一項；不同批次可在同一天錯開時段。較長任務可跨日續排。")
         if visible_plan:
             for entry in visible_plan:
                 label = "今天" if entry["date"] == today else entry["date"].strftime("%m/%d · %a")
