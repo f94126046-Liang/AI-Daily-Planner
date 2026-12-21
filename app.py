@@ -229,10 +229,14 @@ def calendar_events(plan: list[dict[str, Any]], overrides: dict[str, dict[str, s
     while day <= deadline:
         for index, event in enumerate(fixed_events):
             if day.weekday() in event.get("weekdays", []):
-                events.append({"id": f"fixed-{index}-{day.isoformat()}", "title": f"📌 {event['title']}", "start": f"{day.isoformat()}T{event['start']}:00", "end": f"{day.isoformat()}T{event['end']}:00", "allDay": False, "editable": False, "backgroundColor": "#8A6B2F", "borderColor": "#8A6B2F", "textColor": "#FFFFFF"})
+                fixed_start = time.fromisoformat(event["start"]).strftime("%H:%M:%S")
+                fixed_end = time.fromisoformat(event["end"]).strftime("%H:%M:%S")
+                events.append({"id": f"fixed-{index}-{day.isoformat()}", "title": f"📌 {event['title']}", "start": f"{day.isoformat()}T{fixed_start}", "end": f"{day.isoformat()}T{fixed_end}", "allDay": False, "editable": False, "backgroundColor": "#8A6B2F", "borderColor": "#8A6B2F", "textColor": "#FFFFFF"})
         day += timedelta(days=1)
     for index, event in enumerate(one_time_events):
-        events.append({"id": f"once-{index}-{event['date']}", "title": f"• {event['title']}", "start": f"{event['date']}T{event['start']}:00", "end": f"{event['date']}T{event['end']}:00", "allDay": False, "editable": False, "backgroundColor": "#8B5E91", "borderColor": "#8B5E91", "textColor": "#FFFFFF"})
+        once_start = time.fromisoformat(event["start"]).strftime("%H:%M:%S")
+        once_end = time.fromisoformat(event["end"]).strftime("%H:%M:%S")
+        events.append({"id": f"once-{index}-{event['date']}", "title": f"• {event['title']}", "start": f"{event['date']}T{once_start}", "end": f"{event['date']}T{once_end}", "allDay": False, "editable": False, "backgroundColor": "#8B5E91", "borderColor": "#8B5E91", "textColor": "#FFFFFF"})
     return events
 
 
@@ -240,6 +244,9 @@ def plan_from_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Build the readable day list from calendar positions, including dragged events."""
     grouped: dict[date, dict[str, Any]] = {}
     for event in events:
+        # Daily plan shows movable task blocks; fixed and one-off events stay on the calendar.
+        if not str(event.get("id", "")).startswith("task-"):
+            continue
         start = datetime.fromisoformat(event["start"].replace("Z", "+00:00")).replace(tzinfo=None)
         end = datetime.fromisoformat(event["end"].replace("Z", "+00:00")).replace(tzinfo=None)
         day = start.date()
