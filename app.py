@@ -495,6 +495,15 @@ else:
                     "timeZone": "local", "dayMaxEvents": 4, "height": 690, "displayEventTime": False,
                 },
                 callbacks=["eventChange"],
+                custom_css="""
+                .fc-event-title, .fc-event-title-container {
+                    white-space: pre-line !important;
+                    line-height: 1.25 !important;
+                }
+                .fc-daygrid-event .fc-event-title {
+                    display: block !important;
+                }
+                """,
                 key="dailyplanner_calendar",
             )
             if isinstance(calendar_result, dict) and calendar_result.get("callback") == "eventChange":
