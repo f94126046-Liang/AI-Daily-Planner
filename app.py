@@ -9,6 +9,13 @@ from streamlit_extras.local_storage_manager import local_storage_manager
 
 APP_TITLE = "DailyPlanner｜每日行動規劃助手"
 MODEL_ID = "openai/gpt-oss-20b"
+PROJECT_COLORS = ["#176B55", "#4A6FA5", "#A65C7A", "#B27335", "#6F5AA8", "#2E8F8A", "#7A8D32"]
+
+
+def color_for_project(project: str) -> str:
+    """Return a stable calendar color for each project name."""
+    color_index = sum((position + 1) * ord(char) for position, char in enumerate(project)) % len(PROJECT_COLORS)
+    return PROJECT_COLORS[color_index]
 
 st.set_page_config(page_title=APP_TITLE, page_icon="✳️", layout="wide", initial_sidebar_state="expanded")
 st.markdown("""
@@ -172,6 +179,7 @@ def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, dai
         locked_minutes[task_index] = locked_minutes.get(task_index, 0) + duration
         locked_by_day.setdefault(locked_start.date(), []).append({
             "id": event_id, "task_index": task_index, "title": tasks[task_index]["title"],
+            "project": tasks[task_index].get("project", ""),
             "minutes": duration, "importance": tasks[task_index].get("importance", 3),
             "start": locked_start.strftime("%H:%M"), "end": locked_end.strftime("%H:%M"),
         })
@@ -236,7 +244,7 @@ def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, dai
             chunk = min(left, available)
             slot_end = (datetime.combine(plan[cursor]["date"], slot_time) + timedelta(minutes=chunk)).time()
             event_id = f"task-{task_index}-{plan[cursor]['date'].isoformat()}-slot-{slot_cursor}"
-            plan[cursor]["items"].append({"id": event_id, "title": task["title"], "minutes": chunk, "importance": task["importance"], "start": slot_time.strftime("%H:%M"), "end": slot_end.strftime("%H:%M")})
+            plan[cursor]["items"].append({"id": event_id, "title": task["title"], "project": task.get("project", ""), "minutes": chunk, "importance": task["importance"], "start": slot_time.strftime("%H:%M"), "end": slot_end.strftime("%H:%M")})
             plan[cursor]["task_indices"].add(task_index)
             plan[cursor]["total"] += chunk
             left -= chunk
@@ -272,11 +280,12 @@ def calendar_events(plan: list[dict[str, Any]], overrides: dict[str, dict[str, s
             override = overrides.get(item["id"])
             if override:
                 event_start, event_end = override["start"], override["end"]
+            task_color = color_for_project(item.get("project", "DailyPlanner"))
             events.append({
                 "id": item["id"], "title": two_line_title(event_start, event_end, item["title"]),
                 "start": event_start, "end": event_end, "allDay": False, "editable": True,
-                "durationEditable": False, "backgroundColor": "#176B55", "borderColor": "#176B55",
-                "textColor": "#FFFFFF", "extendedProps": {"task_title": item["title"], "minutes": item["minutes"]},
+                "durationEditable": False, "display": "list-item", "backgroundColor": task_color, "borderColor": task_color,
+                "textColor": "#17352E", "extendedProps": {"task_title": item["title"], "minutes": item["minutes"]},
             })
     day = start
     while day <= deadline:
@@ -286,14 +295,14 @@ def calendar_events(plan: list[dict[str, Any]], overrides: dict[str, dict[str, s
                 fixed_end = time.fromisoformat(event["end"]).strftime("%H:%M:%S")
                 event_start = f"{day.isoformat()}T{fixed_start}"
                 event_end = f"{day.isoformat()}T{fixed_end}"
-                events.append({"id": f"fixed-{index}-{day.isoformat()}", "title": two_line_title(event_start, event_end, f"📌 {event['title']}"), "start": event_start, "end": event_end, "allDay": False, "editable": False, "backgroundColor": "#8A6B2F", "borderColor": "#8A6B2F", "textColor": "#FFFFFF"})
+                events.append({"id": f"fixed-{index}-{day.isoformat()}", "title": two_line_title(event_start, event_end, event["title"]), "start": event_start, "end": event_end, "allDay": False, "editable": False, "display": "list-item", "backgroundColor": "#C58A22", "borderColor": "#C58A22", "textColor": "#17352E"})
         day += timedelta(days=1)
     for index, event in enumerate(one_time_events):
         once_start = time.fromisoformat(event["start"]).strftime("%H:%M:%S")
         once_end = time.fromisoformat(event["end"]).strftime("%H:%M:%S")
         event_start = f"{event['date']}T{once_start}"
         event_end = f"{event['date']}T{once_end}"
-        events.append({"id": f"once-{index}-{event['date']}", "title": two_line_title(event_start, event_end, f"• {event['title']}"), "start": event_start, "end": event_end, "allDay": False, "editable": False, "backgroundColor": "#8B5E91", "borderColor": "#8B5E91", "textColor": "#FFFFFF"})
+        events.append({"id": f"once-{index}-{event['date']}", "title": two_line_title(event_start, event_end, event["title"]), "start": event_start, "end": event_end, "allDay": False, "editable": False, "display": "list-item", "backgroundColor": "#8B5E91", "borderColor": "#8B5E91", "textColor": "#17352E"})
     return events
 
 
@@ -558,6 +567,13 @@ else:
     with tab_calendar:
         st.markdown("#### 月曆行程")
         st.caption("每天最多安排一項拆分任務。任務會顯示確切起訖時間；按住任務拖到其他日期即可改期，時段需在每日可安排時間內，且不能與其他行程重疊。")
+        project_labels = list(dict.fromkeys(task.get("project", latest_goal) for task in st.session_state.tasks))
+        legend = [f'<span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px"><i style="width:9px;height:9px;border-radius:50%;background:{color_for_project(project)};display:inline-block"></i>{project}</span>' for project in project_labels]
+        legend.extend([
+            '<span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px"><i style="width:9px;height:9px;border-radius:50%;background:#C58A22;display:inline-block"></i>每週固定行程</span>',
+            '<span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px"><i style="width:9px;height:9px;border-radius:50%;background:#8B5E91;display:inline-block"></i>單次行程</span>',
+        ])
+        st.markdown(" ".join(legend), unsafe_allow_html=True)
         if st.session_state.calendar_message:
             st.info(st.session_state.calendar_message)
         try:
@@ -578,6 +594,9 @@ else:
                 }
                 .fc-daygrid-event .fc-event-title {
                     display: block !important;
+                }
+                .fc-daygrid-event-dot {
+                    border-width: 6px !important;
                 }
                 """,
                 key=f"dailyplanner_calendar_{st.session_state.calendar_instance}",
