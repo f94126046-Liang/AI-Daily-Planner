@@ -70,7 +70,7 @@ def get_api_key() -> str | None:
 def make_demo_tasks(goal: str) -> list[dict[str, Any]]:
     """沒有 API key 時提供可操作的展示任務。"""
     return [
-        {"title": "釐清成果與評分要求", "description": f"列出「{goal}」需要完成的成果、格式與評分重點。", "estimate_minutes": 35, "importance": 5, "importance_reason": "先確認要求，避免後續做錯方向。", "depends_on": [], "completed": False},
+        {"title": "釐清成果與評分要求", "description": "列出目標需要完成的成果、格式與評分重點。", "estimate_minutes": 35, "importance": 5, "importance_reason": "先確認要求，避免後續做錯方向。", "depends_on": [], "completed": False},
         {"title": "蒐集並整理必要資料", "description": "找出可靠資料來源，整理成可引用的重點與連結。", "estimate_minutes": 70, "importance": 4, "importance_reason": "提供後續內容的依據。", "depends_on": ["釐清成果與評分要求"], "completed": False},
         {"title": "完成主要內容初稿", "description": "依照要求完成可供檢查的第一版內容。", "estimate_minutes": 100, "importance": 5, "importance_reason": "主要成果需要預留修改時間。", "depends_on": ["蒐集並整理必要資料"], "completed": False},
         {"title": "檢查、修正並準備提交", "description": "檢查完整性、格式與錯字，完成最後修改。", "estimate_minutes": 45, "importance": 4, "importance_reason": "降低遺漏並確保成果可提交。", "depends_on": ["完成主要內容初稿"], "completed": False},
@@ -104,8 +104,8 @@ def generate_tasks(goal: str, deadline: date, daily_minutes: int, fixed_events: 
         response = client.chat.completions.create(
             model=MODEL_ID,
             messages=[
-                {"role": "system", "content": "你是繁體中文每日行動規劃助手。把目標拆成 4 到 8 個具體、可執行的任務，依真正先後關係填寫 depends_on_titles。估計分鐘數為 15 到 360，重要度為 1 到 5。不要安排使用者的固定行程。只輸出符合 JSON Schema 的內容。"},
-                {"role": "user", "content": f"目標：{goal}\n截止日：{deadline.isoformat()}\n每天可投入：{daily_minutes} 分鐘\n固定行程：{fixed_events or '無'}"},
+                {"role": "system", "content": "你是使用臺灣繁體中文的每日行動規劃助手。將目標拆成 4 到 8 個具體、可執行的任務。所有給使用者閱讀的文字欄位都必須使用臺灣繁體中文，包括 title、description、importance_reason 和 depends_on_titles；即使使用者以英文或其他語言輸入，也要以繁體中文回答。避免簡體字和整句英文，專有名詞可保留原文並以繁體中文補充說明。depends_on_titles 必須完全使用對應任務的 title。依真正先後關係填寫前置任務。估計分鐘數為 15 到 360，重要度為 1 到 5。不要安排使用者的固定行程。只輸出符合 JSON Schema 的內容。"},
+                {"role": "user", "content": f"請將以下目標拆解成繁體中文任務：\n目標：{goal}\n截止日：{deadline.isoformat()}\n每天可投入：{daily_minutes} 分鐘\n固定行程：{fixed_events or '無'}"},
             ],
             response_format={"type": "json_schema", "json_schema": {"name": "planner_tasks", "strict": True, "schema": schema}},
             temperature=0.3,
