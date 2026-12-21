@@ -277,7 +277,7 @@ def plan_from_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [grouped[day] for day in sorted(grouped)]
 
 
-def apply_calendar_changes(events: list[dict[str, Any]], overrides: dict[str, dict[str, str]], deadline: date, work_start: time, work_end: time) -> tuple[dict[str, dict[str, str]], str | None]:
+def apply_calendar_changes(events: list[dict[str, Any]], overrides: dict[str, dict[str, str]], deadline: date, work_start: time, work_end: time, blocked_dates: set[date]) -> tuple[dict[str, dict[str, str]], str | None]:
     """Accept dragged events only when they stay in the work window and do not overlap."""
     parsed: list[tuple[str, datetime, datetime]] = []
     for event in events:
@@ -289,6 +289,8 @@ def apply_calendar_changes(events: list[dict[str, Any]], overrides: dict[str, di
         is_task_event = str(event.get("id", "")).startswith("task-")
         if is_task_event and (start.date() < date.today() or start.date() > deadline):
             return overrides, "任務只能移動到今天至截止日之間。"
+        if is_task_event and start.date() in blocked_dates:
+            return overrides, "這一天已設定為不能安排，請把任務移到其他日期。"
         if is_task_event and (start.time() < work_start or end.time() > work_end):
             return overrides, f"請將任務排在每日可安排時段 {work_start:%H:%M}–{work_end:%H:%M} 內。"
         parsed.append((str(event.get("id", "")), start, end))
@@ -319,6 +321,12 @@ if "last_goal" not in st.session_state:
     st.session_state.last_goal = ""
 if "calendar_overrides" not in st.session_state:
     st.session_state.calendar_overrides = {}
+if "calendar_change_signature" not in st.session_state:
+    st.session_state.calendar_change_signature = ""
+if "calendar_instance" not in st.session_state:
+    st.session_state.calendar_instance = 0
+if "calendar_message" not in st.session_state:
+    st.session_state.calendar_message = ""
 if "fixed_events" not in st.session_state:
     st.session_state.fixed_events = saved_payload.get("fixed_events", []) if isinstance(saved_payload, dict) else []
 if "one_time_events" not in st.session_state:
@@ -411,6 +419,7 @@ with st.sidebar:
                     st.session_state.last_daily_end = daily_end
                     st.session_state.last_blocked = blocked_text
                     st.session_state.calendar_overrides = {}
+                    st.session_state.calendar_change_signature = ""
                     st.success("計畫已建立！")
                 except Exception as exc:
                     st.error(str(exc))
@@ -435,6 +444,7 @@ with st.sidebar:
                 else:
                     st.session_state.last_daily_start, st.session_state.last_daily_end = time(9, 0), time(21, 0)
                 st.session_state.calendar_overrides = imported.get("calendar_overrides", {})
+                st.session_state.calendar_change_signature = ""
                 st.session_state.fixed_events = imported.get("fixed_events", [])
                 st.session_state.one_time_events = imported.get("one_time_events", [])
                 st.session_state.last_blocked = imported.get("blocked_dates", "")
@@ -484,6 +494,8 @@ else:
     with tab_calendar:
         st.markdown("#### 月曆行程")
         st.caption("每天最多安排一項拆分任務。任務會顯示確切起訖時間；按住任務拖到其他日期即可改期，時段需在每日可安排時間內，且不能與其他行程重疊。")
+        if st.session_state.calendar_message:
+            st.info(st.session_state.calendar_message)
         try:
             from streamlit_calendar import calendar
             calendar_result = calendar(
@@ -504,21 +516,25 @@ else:
                     display: block !important;
                 }
                 """,
-                key="dailyplanner_calendar",
+                key=f"dailyplanner_calendar_{st.session_state.calendar_instance}",
             )
             if isinstance(calendar_result, dict) and calendar_result.get("callback") == "eventChange":
                 changed = calendar_result.get("eventChange", {}).get("event", {})
-                candidate_events = [dict(event) for event in events]
-                for candidate in candidate_events:
-                    if candidate.get("id") == changed.get("id"):
-                        candidate.update({"start": changed.get("start"), "end": changed.get("end")})
-                        break
-                updated, error = apply_calendar_changes(candidate_events, st.session_state.calendar_overrides, current_deadline, current_daily_start, current_daily_end)
-                if error:
-                    st.error(error)
-                else:
-                    st.session_state.calendar_overrides = updated
-                    st.toast("已更新任務日期與時段")
+                signature = "|".join(str(changed.get(field, "")) for field in ["id", "start", "end"])
+                if signature and signature != st.session_state.calendar_change_signature:
+                    st.session_state.calendar_change_signature = signature
+                    candidate_events = [dict(event) for event in events]
+                    for candidate in candidate_events:
+                        if candidate.get("id") == changed.get("id"):
+                            candidate.update({"start": changed.get("start"), "end": changed.get("end")})
+                            break
+                    updated, error = apply_calendar_changes(candidate_events, st.session_state.calendar_overrides, current_deadline, current_daily_start, current_daily_end, blocked_dates)
+                    st.session_state.calendar_instance += 1
+                    if error:
+                        st.session_state.calendar_message = error + " 月曆已還原到拖曳前的位置。"
+                    else:
+                        st.session_state.calendar_overrides = updated
+                        st.session_state.calendar_message = "已更新任務日期與時段。"
                     st.rerun()
         except ImportError:
             st.error("月曆元件尚未安裝。請確認 requirements.txt 包含 streamlit-calendar。")
