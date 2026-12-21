@@ -181,6 +181,7 @@ def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, dai
         if task.get("completed", False):
             continue
         left = max(1, int(task.get("estimate_minutes", 30)))
+        task_start_cursor = cursor
         while left > 0 and cursor < len(plan):
             if slot_cursor >= len(plan[cursor]["free_slots"]):
                 cursor += 1
@@ -206,6 +207,13 @@ def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, dai
                 slot_time = None
         if left:
             unscheduled.append({"title": task["title"], "remaining_minutes": left})
+            # No later task can be scheduled once this task runs out of available dates.
+            continue
+        # Reserve the rest of this date for the same task only. The next task
+        # starts on the next date, even if this one used only part of its time.
+        cursor = max(cursor, task_start_cursor) + 1
+        slot_cursor = 0
+        slot_time = None
     return [item for item in plan if item["items"]], unscheduled
 
 
@@ -463,7 +471,7 @@ else:
     tab_calendar, tab_plan, tab_tasks, tab_export = st.tabs(["🗓️ 月曆", "☀️ 每日計畫", "☑️ 任務清單", "↗ 匯出與說明"])
     with tab_calendar:
         st.markdown("#### 月曆行程")
-        st.caption("任務會顯示確切起訖時間。按住任務拖到其他日期即可改期；時段需在每日可安排時間內，且不能與其他任務重疊。")
+        st.caption("每天最多安排一項拆分任務。任務會顯示確切起訖時間；按住任務拖到其他日期即可改期，時段需在每日可安排時間內，且不能與其他行程重疊。")
         try:
             from streamlit_calendar import calendar
             calendar_result = calendar(
@@ -498,6 +506,7 @@ else:
 
     with tab_plan:
         st.markdown("#### 接下來的行動")
+        st.caption("每天最多一項任務；若任務估時超過當天可用時段，會延續到之後的日期。")
         if visible_plan:
             for entry in visible_plan:
                 label = "今天" if entry["date"] == today else entry["date"].strftime("%m/%d · %a")
