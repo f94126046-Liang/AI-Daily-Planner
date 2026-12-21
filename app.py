@@ -36,6 +36,8 @@ div[data-testid="stMetric"] { background:white; border:1px solid var(--line); bo
 .stTabs [data-baseweb="tab-list"] { gap:.5rem; }
 .stTabs [data-baseweb="tab"] { background:#edf3ef; color:#24473b !important; border-radius:10px 10px 0 0; padding:.55rem 1rem; }
 .stTabs [aria-selected="true"] { background:white !important; color:#17352e !important; }
+.fc-event-title { white-space:pre-line; line-height:1.25; }
+.fc-daygrid-event { white-space:pre-line; }
 hr { border-color:var(--line); }
 </style>
 """, unsafe_allow_html=True)
@@ -220,6 +222,12 @@ def build_schedule(tasks: list[dict[str, Any]], start: date, deadline: date, dai
 def calendar_events(plan: list[dict[str, Any]], overrides: dict[str, dict[str, str]], start: date, deadline: date, fixed_events: list[dict[str, Any]], one_time_events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convert scheduled task blocks to FullCalendar timed events."""
     events = []
+
+    def two_line_title(event_start: str, event_end: str, name: str) -> str:
+        start_label = datetime.fromisoformat(event_start.replace("Z", "+00:00")).strftime("%H:%M")
+        end_label = datetime.fromisoformat(event_end.replace("Z", "+00:00")).strftime("%H:%M")
+        return f"{start_label}–{end_label}\n{name}"
+
     for day in plan:
         for item in day["items"]:
             event_start = f"{day['date'].isoformat()}T{item['start']}:00"
@@ -228,7 +236,7 @@ def calendar_events(plan: list[dict[str, Any]], overrides: dict[str, dict[str, s
             if override:
                 event_start, event_end = override["start"], override["end"]
             events.append({
-                "id": item["id"], "title": f"{item['title']} · {item['minutes']} 分",
+                "id": item["id"], "title": two_line_title(event_start, event_end, item["title"]),
                 "start": event_start, "end": event_end, "allDay": False, "editable": True,
                 "durationEditable": False, "backgroundColor": "#176B55", "borderColor": "#176B55",
                 "textColor": "#FFFFFF", "extendedProps": {"task_title": item["title"], "minutes": item["minutes"]},
@@ -239,12 +247,16 @@ def calendar_events(plan: list[dict[str, Any]], overrides: dict[str, dict[str, s
             if day.weekday() in event.get("weekdays", []):
                 fixed_start = time.fromisoformat(event["start"]).strftime("%H:%M:%S")
                 fixed_end = time.fromisoformat(event["end"]).strftime("%H:%M:%S")
-                events.append({"id": f"fixed-{index}-{day.isoformat()}", "title": f"📌 {event['title']}", "start": f"{day.isoformat()}T{fixed_start}", "end": f"{day.isoformat()}T{fixed_end}", "allDay": False, "editable": False, "backgroundColor": "#8A6B2F", "borderColor": "#8A6B2F", "textColor": "#FFFFFF"})
+                event_start = f"{day.isoformat()}T{fixed_start}"
+                event_end = f"{day.isoformat()}T{fixed_end}"
+                events.append({"id": f"fixed-{index}-{day.isoformat()}", "title": two_line_title(event_start, event_end, f"📌 {event['title']}"), "start": event_start, "end": event_end, "allDay": False, "editable": False, "backgroundColor": "#8A6B2F", "borderColor": "#8A6B2F", "textColor": "#FFFFFF"})
         day += timedelta(days=1)
     for index, event in enumerate(one_time_events):
         once_start = time.fromisoformat(event["start"]).strftime("%H:%M:%S")
         once_end = time.fromisoformat(event["end"]).strftime("%H:%M:%S")
-        events.append({"id": f"once-{index}-{event['date']}", "title": f"• {event['title']}", "start": f"{event['date']}T{once_start}", "end": f"{event['date']}T{once_end}", "allDay": False, "editable": False, "backgroundColor": "#8B5E91", "borderColor": "#8B5E91", "textColor": "#FFFFFF"})
+        event_start = f"{event['date']}T{once_start}"
+        event_end = f"{event['date']}T{once_end}"
+        events.append({"id": f"once-{index}-{event['date']}", "title": two_line_title(event_start, event_end, f"• {event['title']}"), "start": event_start, "end": event_end, "allDay": False, "editable": False, "backgroundColor": "#8B5E91", "borderColor": "#8B5E91", "textColor": "#FFFFFF"})
     return events
 
 
@@ -480,7 +492,7 @@ else:
                     "initialView": "dayGridMonth", "initialDate": today.isoformat(),
                     "editable": True, "eventStartEditable": True, "eventDurationEditable": False,
                     "headerToolbar": {"left": "today prev,next", "center": "title", "right": "dayGridMonth,timeGridWeek,timeGridDay"},
-                    "timeZone": "local", "dayMaxEvents": 4, "height": 690, "displayEventTime": True,
+                    "timeZone": "local", "dayMaxEvents": 4, "height": 690, "displayEventTime": False,
                 },
                 callbacks=["eventChange"],
                 key="dailyplanner_calendar",
